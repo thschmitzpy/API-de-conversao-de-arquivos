@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse, Response
+from prometheus_client import REGISTRY
 from prometheus_fastapi_instrumentator import Instrumentator
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -12,6 +13,7 @@ from app.api.jobs import router as jobs_router
 from app.config import get_settings
 from app.forwarded_prefix import ForwardedPrefixMiddleware
 from app.logging_setup import configure_logging
+from app.queue_metrics import QueueCollector
 from app.rate_limit import limiter
 from app.storage.minio_client import ensure_buckets
 from app.tracing import configure_tracing
@@ -109,6 +111,7 @@ configure_tracing("conversor-api", app=app)
 Instrumentator(
     excluded_handlers=["/metrics", "/health", "/ready"],
 ).instrument(app).expose(app, include_in_schema=False)
+REGISTRY.register(QueueCollector())
 
 app.include_router(health_router)
 app.include_router(jobs_router)
