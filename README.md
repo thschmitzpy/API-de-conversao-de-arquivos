@@ -19,7 +19,7 @@ Projeto de portfólio — foco em arquitetura clara, testes, empacotamento Docke
 | Banco | Postgres 16 + SQLAlchemy 2.0 (síncrono) + Alembic |
 | Processamento | Pillow, pandas, openpyxl, pypdf, FFmpeg, Tesseract, LibreOffice headless |
 | Rate limiting | slowapi |
-| Observabilidade | Prometheus + Grafana + logs estruturados JSON |
+| Observabilidade | Prometheus + Grafana + logs estruturados JSON + tracing OpenTelemetry/Jaeger |
 | Testes | pytest (250+ casos, incluindo integração end-to-end) |
 | Deploy | Docker Compose · Kubernetes (Kustomize) · VM com Caddy (HTTPS automático) |
 
@@ -98,7 +98,7 @@ cp .env.example .env         # ajuste segredos se quiser
 docker compose up -d --build
 ```
 
-Isso sobe 9 containers: `frontend`, `api`, `worker`, `beat`, `postgres`, `redis`, `minio`, `prometheus` e `grafana`. A API aplica as migrations Alembic no startup.
+Isso sobe 10 containers: `frontend`, `api`, `worker`, `beat`, `postgres`, `redis`, `minio`, `prometheus`, `grafana` e `jaeger`. A API aplica as migrations Alembic no startup.
 
 Endpoints disponíveis:
 
@@ -109,6 +109,7 @@ Endpoints disponíveis:
 - **Métricas Prometheus** — http://localhost:8000/metrics (API) e http://localhost:9100 (worker)
 - **Grafana** — http://localhost:3000 (login `admin/admin`, dashboard "ConversorArquivos" pré-provisionado)
 - **Prometheus** — http://localhost:9090
+- **Jaeger** — http://localhost:16686 (traces da API e do worker)
 - **Console MinIO** — http://localhost:9001 (usuário/senha: `minioadmin` / `minioadmin`)
 - **Postgres** — `localhost:5434` (usuário/senha/db: `conversor`)
 
@@ -289,7 +290,7 @@ Os contadores ficam no Redis. Se ele cair, o limiter passa a contar em memória 
 
 ## Observabilidade
 
-A API e o worker expõem três camadas de observabilidade — todas prontas no `docker compose up`, sem configuração adicional.
+A API e o worker expõem quatro camadas de observabilidade — todas prontas no `docker compose up`, sem configuração adicional.
 
 ### Health checks
 
@@ -327,13 +328,31 @@ Prometheus (http://localhost:9090) retém 7 dias no volume `conversor-prometheus
 
 Toda saída de log — API, worker, Uvicorn e Celery — é renderizada em JSON single-line, pronta para Loki, Elastic ou Datadog. Cada linha carrega `timestamp` (ISO 8601 em UTC, ex.: `2026-11-16T14:03:21.512Z`), `level`, `logger`, `message` e campos estruturados injetados via `extra={...}`.
 
-Os call sites de processamento injetam `job_id` e `operation` como campos top-level — você filtra `job_id="abc-123"` direto no backend de logs em vez de regex em texto livre:
+Os call sites de processamento injetam `job_id` e `operation` como campos top-level — você filtra `job_id="abc-123"` direto no backend de logs em vez de regex em texto livre. Com o tracing ligado, cada linha escrita dentro de um span também carrega `trace_id` e `span_id`, que levam do log ao trace no Jaeger:
 
 ```json
-{"timestamp":"2026-10-05T18:00:02.431Z","level":"INFO","logger":"app.workers.tasks","message":"Job concluido","job_id":"abc-123","operation":"image.thumbnail"}
+{"timestamp":"2026-10-05T18:00:02.431Z","level":"INFO","logger":"app.workers.tasks","message":"Job concluido","job_id":"abc-123","operation":"image.thumbnail","trace_id":"88d2b104…","span_id":"…"}
 ```
 
 Configuração em `app/logging_setup.py` (`ConversorJsonFormatter` + `configure_logging()`). A API chama o setup antes de instanciar o FastAPI; o worker, via signal `setup_logging` do Celery.
+
+### Tracing distribuído (OpenTelemetry + Jaeger)
+
+Um job vira um único trace, do `POST /jobs` até a entrega do webhook, mesmo passando por dois processos e pela fila. A instrumentação do Celery leva o contexto nos headers da mensagem, então o span da task no worker nasce filho do span da requisição na API.
+
+O que aparece em cada trace:
+
+- **API** — a requisição HTTP (FastAPI), os comandos SQL (SQLAlchemy), o `storage.upload` do arquivo enviado e a publicação da task.
+- **Worker** — a execução de `process_job`, o `storage.download` da entrada, o span `processor {operation}` com a conversão em si, o `storage.upload` do resultado e os `UPDATE` no banco.
+- **Webhook** — a task `deliver_webhook` e o `POST` para o `callback_url` (httpx), cada tentativa no seu próprio span.
+
+Os spans de storage carregam `storage.bucket` e `storage.size_bytes`. Uma exceção no processor marca o span como erro e registra o evento `exception` com a mensagem. `/health`, `/ready` e `/metrics` ficam fora do tracing, como já ficam fora das métricas.
+
+Para achar o trace de um job, abra http://localhost:16686, escolha o serviço `conversor-api` ou `conversor-worker` e busque pela tag `conversor.job_id=<id>`. A tag é gravada na requisição que cria o job, no processamento e na entrega do webhook, junto de `conversor.operation`.
+
+A API e o worker exportam por OTLP/HTTP para `http://jaeger:4318`, porta que só existe dentro da rede do compose. O Jaeger guarda os traces em memória: reiniciar o container apaga o histórico, o que basta para desenvolvimento. Para desligar o tracing, deixe `OTEL_EXPORTER_OTLP_ENDPOINT=` vazio no `.env`. Sem endpoint, nenhum instrumentador é ativado e o código roda como antes.
+
+Configuração em `app/tracing.py` (`configure_tracing()` + `tag_job()`). A API chama o setup depois de registrar os middlewares; o worker, via signal `worker_process_init`, em cada processo filho do pool prefork.
 
 ---
 
@@ -363,7 +382,7 @@ docker compose run --rm --no-deps --entrypoint="" worker pytest \
 
 > No PowerShell, use `--entrypoint=""` com o sinal de igual — sem ele o PS descarta a string vazia.
 
-Cobertura atual: **370+ testes** em 32 suites — processors (unit), progresso do FFmpeg, webhook (com e sem retry), rate limit, reaper de jobs presos, retenção de arquivos e integração end-to-end (POST → worker → GET → MinIO).
+Cobertura atual: **420+ testes** em 34 suites — processors (unit), progresso do FFmpeg, webhook (com e sem retry), rate limit, reaper de jobs presos, retenção de arquivos, spans do tracing e integração end-to-end (POST → worker → GET → MinIO).
 
 Frontend (Node 22):
 
@@ -424,7 +443,8 @@ app/
 ├── models.py         ORM (Job, JobStatus)
 ├── operations.py     Enum Operation (fonte única das operações aceitas)
 ├── rate_limit.py     Limiter slowapi
-└── schemas.py        Pydantic DTOs
+├── schemas.py        Pydantic DTOs
+└── tracing.py        OpenTelemetry (exporter OTLP, instrumentadores, tag_job)
 deploy/               Caddyfile do compose de produção (docker-compose.prod.yml)
 e2e/                  Testes de ponta a ponta (Playwright) contra a stack do compose
 frontend/             React (CRA) + nginx com proxy para a API
@@ -436,7 +456,7 @@ monitoring/           Configs do Prometheus/Grafana para o compose
 tests/
 ├── processors/       Testes unitários dos processors
 ├── integration/      End-to-end contra Postgres/Redis/MinIO reais do compose
-├── unit/             Logging JSON + consistência enum Operation × processors
+├── unit/             Logging JSON, tracing + consistência enum Operation × processors
 ├── webhook/          Notifier (assinatura e classificação de erro)
 └── rate_limit/       Comportamento do slowapi
 ```
@@ -474,6 +494,8 @@ tests/
 - **Cobertura com piso medido, não chutado** — o CI é o único lugar onde a suíte inteira roda num processo só, com todos os binários dos processors, então o número de referência vem de lá (92% com branch coverage, que conta os dois lados de cada `if`). O piso de 90% deixa folga para refactors e reprova código novo sem teste. O código executado pelo worker Celery em background não entra na medição, mas processors e tasks também são chamados direto pelos testes.
 - **Poucos testes de ponta a ponta, nos caminhos que importam** — os testes unitários e de integração verificam cada peça isolada, mas nenhum percorre navegador → nginx → API → fila → worker → MinIO → download. Um campo renomeado na API com o teste do front ainda usando o nome antigo, uma regra do nginx bloqueando uma rota da tela ou um build do React quebrado só dentro da imagem passariam por todos eles. Os testes E2E ficam numa pasta própria (`e2e/`), para o Playwright e os browsers não entrarem nas dependências do front, e são só 5: E2E é lento e depende da stack inteira, então cobre o fluxo principal e deixa os detalhes para os testes rápidos.
 - **Caddy na frente do compose de produção** — numa VM única, o Caddy resolve HTTPS (emissão e renovação automáticas) e basic auth com uma config de 25 linhas, sem certbot nem cron. O nginx do front continua responsável pela allowlist de rotas e pela chave da API, e passa a confiar no `X-Forwarded-For` só da rede interna do compose (`TRUSTED_PROXY_CIDR`). O HSTS ficou de fora de propósito: testando com `DOMAIN=localhost`, o navegador gravaria a regra para `localhost` e passaria a forçar HTTPS também no `localhost:8081` do ambiente de dev.
+- **Tracing sem o Redis** — o Redis é o broker do Celery, e instrumentá-lo encheria cada trace de `BRPOP`, `PUBLISH` e polling do result backend, comandos da fila e não do job. A ligação entre API e worker já vem da instrumentação do Celery, que propaga o contexto na mensagem. Os buracos que sobravam no trace, de ~60 ms na API e ~70 ms no worker, eram o MinIO e o processor, que ganharam spans manuais.
+- **Instrumentador do SQLAlchemy com `skip_dep_check=True`** — o projeto usa SQLAlchemy 2.1, e o `opentelemetry-instrumentation-sqlalchemy` ainda declara suporte só até < 2.1, então sem a flag ele se recusa a instrumentar em silêncio. A instrumentação usa apenas os eventos de engine, que não mudaram na 2.1, e a suíte de tracing confere os spans de SQL. O instrumentador importa `sqlalchemy.ext.asyncio` mesmo num projeto síncrono, por isso o SQLAlchemy entrou com o extra `asyncio`, que traz o `greenlet`.
 
 ---
 
