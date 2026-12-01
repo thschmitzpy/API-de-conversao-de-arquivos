@@ -2,7 +2,7 @@ import io
 import json
 import re
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -20,14 +20,14 @@ from fastapi import (
     status,
 )
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.auth import require_api_key
 from app.broker.celery_app import celery_app
 from app.config import get_settings
 from app.database import get_db
-from app.metrics import JOBS_CREATED
+from app.metrics import JOBS_CREATED, JOBS_FINISHED
 from app.operations import Operation, parameter_examples_markdown
 from app.rate_limit import limiter
 from app.models import Job, JobStatus
@@ -338,6 +338,10 @@ def get_job(
     if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Job nao encontrado")
 
+    return _status_response(request, job)
+
+
+def _status_response(request: Request, job: Job) -> JobStatusResponse:
     body = JobStatusResponse.model_validate(job)
     settings = get_settings()
 
@@ -354,6 +358,58 @@ def get_job(
         )
 
     return body
+
+
+CANCELABLE_STATUSES = (JobStatus.PENDING, JobStatus.PROCESSING)
+
+
+@router.post(
+    "/{job_id}/cancel",
+    response_model=JobStatusResponse,
+    name="cancel_job",
+    summary="Cancela um job na fila ou em processamento",
+    description=(
+            "Marca o job como `CANCELED`. Na fila, o worker nem chega a processa-lo; "
+            "em processamento, o worker interrompe a conversao e descarta o resultado. "
+            "Cancelar um job ja `CANCELED` devolve o proprio job, sem erro."
+    ),
+    responses={
+        404: _error("Job nao encontrado", "Job nao encontrado"),
+        409: _error(
+            "Job ja finalizado (DONE ou FAILED)",
+            "Job ja finalizado (status: DONE)",
+        ),
+    },
+)
+@limiter.limit(get_settings().rate_limit_get_job)
+def cancel_job(
+        request: Request,
+        response: Response,
+        job_id: uuid.UUID,
+        db: Session = Depends(get_db),
+) -> JobStatusResponse:
+    job = db.scalars(
+        update(Job)
+        .where(Job.id == job_id, Job.status.in_(CANCELABLE_STATUSES))
+        .values(status=JobStatus.CANCELED, finished_at=datetime.now(timezone.utc))
+        .returning(Job)
+    ).one_or_none()
+    db.commit()
+
+    if job is not None:
+        tag_job(str(job.id), job.operation)
+        JOBS_FINISHED.labels(operation=job.operation, status="canceled").inc()
+        return _status_response(request, job)
+
+    job = db.get(Job, job_id)
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Job nao encontrado")
+    if job.status != JobStatus.CANCELED:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Job ja finalizado (status: {job.status.value})",
+        )
+    return _status_response(request, job)
 
 
 def _download_filename(job: Job) -> str:

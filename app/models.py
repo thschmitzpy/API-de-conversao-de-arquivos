@@ -19,6 +19,7 @@ class JobStatus(str, enum.Enum):
     PROCESSING = "PROCESSING"
     DONE = "DONE"
     FAILED = "FAILED"
+    CANCELED = "CANCELED"
 
 
 class Job(Base):

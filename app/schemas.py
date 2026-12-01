@@ -8,7 +8,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.models import JobStatus
 
-_STATUS_DESCRIPTION = "Ciclo de vida: PENDING -> PROCESSING -> DONE ou FAILED"
+_STATUS_DESCRIPTION = (
+    "Ciclo de vida: PENDING -> PROCESSING -> DONE ou FAILED. "
+    "CANCELED quando cancelado via POST /jobs/{id}/cancel antes de terminar"
+)
 
 _JOB_ID_EXAMPLE = "3f2b8c1e-7a4d-4e8b-9c1a-2d5e6f7a8b9c"
 
