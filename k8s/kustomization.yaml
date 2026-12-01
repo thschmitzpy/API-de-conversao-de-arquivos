@@ -40,6 +40,7 @@ configMapGenerator:
   - name: prometheus-config
     files:
       - monitoring/prometheus.yml
+      - monitoring/alerts.yml
   - name: grafana-datasources
     files:
       - prometheus.yml=monitoring/grafana/datasources.yml

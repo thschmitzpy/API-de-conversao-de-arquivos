@@ -133,8 +133,8 @@ jobs:
       - uses: actions/checkout@v4
 
       # O kustomize nao le arquivos fora de k8s/ (load restrictor), entao os arquivos do
-      # Grafana existem em dois lugares. O prometheus.yml fica de fora: o do cluster e
-      # diferente de proposito (dns_sd_configs no Service headless do worker).
+      # Grafana e as regras de alerta existem em dois lugares. O prometheus.yml fica de fora:
+      # o do cluster e diferente de proposito (dns_sd_configs no Service headless do worker).
       - name: Check drift monitoring/ x k8s/monitoring/
         run: |
           status=0
@@ -147,6 +147,7 @@ jobs:
           check monitoring/grafana/dashboards/conversor.json k8s/monitoring/grafana/conversor.json
           check monitoring/grafana/provisioning/dashboards/dashboards.yml k8s/monitoring/grafana/dashboards.yml
           check monitoring/grafana/provisioning/datasources/prometheus.yml k8s/monitoring/grafana/datasources.yml
+          check monitoring/alerts.yml k8s/monitoring/alerts.yml
           exit $status
 
       - name: Install kubeconform
@@ -162,6 +163,23 @@ jobs:
 
       - name: Validate manifests (kubeconform)
         run: kubeconform -strict -summary rendered.yaml
+
+  monitoring:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate Prometheus config and alert rules
+        run: |
+          for dir in monitoring k8s/monitoring; do
+            docker run --rm -v "$PWD/$dir:/etc/prometheus:ro" --entrypoint promtool \
+              prom/prometheus:latest check config /etc/prometheus/prometheus.yml
+          done
+
+      - name: Test alert rules
+        run: |
+          docker run --rm -v "$PWD/monitoring:/etc/prometheus:ro" -w /etc/prometheus \
+            --entrypoint promtool prom/prometheus:latest test rules alerts.test.yml
 
   frontend:
     runs-on: ubuntu-latest

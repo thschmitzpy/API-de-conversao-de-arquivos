@@ -1,0 +1,127 @@
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'up{job="conversor-worker", instance="worker:9100"}'
+        values: '1 1 0 0 0 0'
+      - series: 'up{job="conversor-api", instance="api:8000"}'
+        values: '1x5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ConversorWorkerDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ConversorWorkerDown
+        exp_alerts: &worker_down
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: Nenhum worker Celery respondendo
+              description: >-
+                O Prometheus nao alcanca nenhum worker ha mais de 1 minuto. Os
+                jobs ficam em PENDING ate o reaper marcar FAILED, depois de 15
+                minutos.
+      - eval_time: 5m
+        alertname: ConversorApiDown
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'up{job="conversor-api", instance="api:8000"}'
+        values: '1x5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ConversorWorkerDown
+        exp_alerts: *worker_down
+
+  - interval: 1m
+    input_series:
+      - series: 'up{job="conversor-api", instance="api:8000"}'
+        values: '1 1 0 0 0'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ConversorApiDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: API fora do ar
+              description: >-
+                O Prometheus nao alcanca a API ha mais de 1 minuto. Sem ela,
+                as metricas de fila tambem somem.
+
+  - interval: 1m
+    input_series:
+      - series: 'jobs_oldest_pending_seconds{job="conversor-api", instance="api:8000"}'
+        values: '0+60x12'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: ConversorQueueStalled
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: ConversorQueueStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: conversor-api
+              instance: api:8000
+            exp_annotations:
+              summary: Jobs parados na fila
+              description: >-
+                O job PENDING mais antigo espera ha 8m 0s. Aos 15 minutos o
+                reaper marca o job como FAILED.
+
+  - interval: 1m
+    input_series:
+      - series: 'jobs_finished_total{operation="image.thumbnail", status="done"}'
+        values: '0+1x30'
+      - series: 'jobs_finished_total{operation="image.thumbnail", status="failed"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ConversorHighFailureRate
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Muitos jobs falhando
+              description: >-
+                50% dos jobs dos ultimos 10 minutos terminaram em FAILED (erro
+                de processamento ou reaper).
+
+  - interval: 1m
+    input_series:
+      - series: 'jobs_finished_total{operation="pdf.merge", status="failed"}'
+        values: '0+0.1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ConversorHighFailureRate
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'job_processing_seconds_bucket{operation="video.transcode", le="60.0"}'
+        values: '0x40'
+      - series: 'job_processing_seconds_bucket{operation="video.transcode", le="300.0"}'
+        values: '0+1x40'
+      - series: 'job_processing_seconds_bucket{operation="video.transcode", le="+Inf"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ConversorSlowProcessing
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: ConversorSlowProcessing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              operation: video.transcode
+            exp_annotations:
+              summary: Processamento lento em video.transcode
+              description: >-
+                O p95 de video.transcode esta em 4m 48s nos ultimos 15
+                minutos.
