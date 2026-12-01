@@ -148,6 +148,19 @@ services:
     depends_on:
       - api
       - worker
+      - alertmanager
+    networks:
+      - conversor-net
+
+  alertmanager:
+    image: prom/alertmanager:latest
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - conversor-alertmanager:/alertmanager
     networks:
       - conversor-net
 
@@ -181,6 +194,7 @@ volumes:
   conversor-minio:
   conversor-prometheus:
   conversor-grafana:
+  conversor-alertmanager:
 
 networks:
   conversor-net:
