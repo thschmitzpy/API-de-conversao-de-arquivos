@@ -108,7 +108,8 @@ Endpoints disponíveis:
 - **Health / Readiness** — http://localhost:8000/health e http://localhost:8000/ready
 - **Métricas Prometheus** — http://localhost:8000/metrics (API) e http://localhost:9100 (worker)
 - **Grafana** — http://localhost:3000 (login `admin/admin`, dashboard "ConversorArquivos" pré-provisionado)
-- **Prometheus** — http://localhost:9090
+- **Prometheus** — http://localhost:9090 (regras de alerta em `/alerts`)
+- **Alertmanager** — http://localhost:9093
 - **Jaeger** — http://localhost:16686 (traces da API e do worker)
 - **Console MinIO** — http://localhost:9001 (usuário/senha: `minioadmin` / `minioadmin`)
 - **Postgres** — `localhost:5434` (usuário/senha/db: `conversor`)
@@ -158,7 +159,7 @@ kubectl -n conversor port-forward svc/postgres 5434:5432
 | `postgres` | StatefulSet + PVC 1Gi | Service ClusterIP |
 | `minio` | StatefulSet + PVC 5Gi + Service ClusterIP 9000/9001 + `minio-public` LoadBalancer 19000/19001 | `MINIO_PUBLIC_ENDPOINT=localhost:19000` assina os links de download com a porta pública do cluster; a API e o worker seguem em `minio:9000` |
 | `redis` | Deployment | sem persistência — broker, result backend e storage do rate limit |
-| `prometheus` | StatefulSet + PVC 2Gi + Service ClusterIP 9090 + `prometheus-public` LoadBalancer 19090 | descobre cada pod do worker via DNS do Service headless; o Grafana consulta `prometheus:9090` |
+| `prometheus` | StatefulSet + PVC 2Gi + Service ClusterIP 9090 + `prometheus-public` LoadBalancer 19090 | descobre cada pod do worker via DNS do Service headless; avalia as mesmas regras de alerta do compose, sem Alertmanager; o Grafana consulta `prometheus:9090` |
 | `grafana` | Deployment + LoadBalancer 13000 | sem PVC — datasource e dashboard vêm de ConfigMaps |
 
 A config não sensível vem de um `configMapGenerator` e os segredos de um `secretGenerator` lido de `k8s/secrets.env`. O sufixo de hash que o Kustomize põe nos nomes faz os pods serem recriados sozinhos quando a config muda.
@@ -194,7 +195,7 @@ O que fica exposto:
 | `https://<DOMAIN>/api/...` | API, pela allowlist do nginx do front | basic auth + chave injetada pelo nginx |
 | `https://<DOMAIN>/grafana/` | Grafana | basic auth; anônimo como Viewer, `admin` com `GRAFANA_ADMIN_PASSWORD` |
 
-Só o Caddy publica portas. API (e o `/docs`), Postgres, Redis, MinIO e Prometheus ficam na rede interna do compose. Sem `MINIO_PUBLIC_ENDPOINT`, os downloads saem todos por `download_url`. As migrations rodam no serviço `migrate`, que executa uma vez por deploy; `api`, `worker` e `beat` só sobem depois que ele termina com sucesso. Para atualizar, basta `git pull` e o mesmo `up -d --build`.
+Só o Caddy publica portas. API (e o `/docs`), Postgres, Redis, MinIO, Prometheus e Alertmanager ficam na rede interna do compose. Sem `MINIO_PUBLIC_ENDPOINT`, os downloads saem todos por `download_url`. As migrations rodam no serviço `migrate`, que executa uma vez por deploy; `api`, `worker` e `beat` só sobem depois que ele termina com sucesso. Para atualizar, basta `git pull` e o mesmo `up -d --build`.
 
 Para testar na própria máquina, use `DOMAIN=localhost`. O Caddy troca o Let's Encrypt por uma CA interna e o navegador avisa sobre o certificado, mas o fluxo é o mesmo. As portas 80 e 443 do host precisam estar livres.
 
@@ -290,7 +291,7 @@ Os contadores ficam no Redis. Se ele cair, o limiter passa a contar em memória 
 
 ## Observabilidade
 
-A API e o worker expõem quatro camadas de observabilidade — todas prontas no `docker compose up`, sem configuração adicional.
+A API e o worker expõem cinco camadas de observabilidade — todas prontas no `docker compose up`, sem configuração adicional.
 
 ### Health checks
 
@@ -311,18 +312,48 @@ Métricas de negócio (em `app/metrics.py`, compartilhadas entre API e worker):
 | `jobs_finished_total` | `operation`, `status` | Jobs finalizados (`done` / `failed` / `unsupported` / `reaped`) |
 | `job_processing_seconds` | `operation` | Histograma do tempo de processamento (0.1s → 300s) |
 
+Métricas de fila (em `app/queue_metrics.py`, só na API, lidas a cada scrape):
+
+| Métrica | Labels | Descrição |
+|---|---|---|
+| `celery_queue_length` | `queue` | Mensagens no Redis ainda não entregues a um worker |
+| `jobs_in_progress` | `status` | Jobs em `PENDING` e `PROCESSING` no banco |
+| `jobs_oldest_pending_seconds` | — | Idade do job `PENDING` mais antigo (0 com a fila vazia) |
+
 Além dessas, o instrumentator exporta `http_requests_total` e `http_request_duration_seconds_bucket` — excluindo `/metrics`, `/health` e `/ready` do próprio tráfego medido.
 
 ### Dashboard Grafana
 
-O compose provisiona o Grafana com datasource Prometheus e um dashboard pré-carregado — abra http://localhost:3000 e procure por **ConversorArquivos**. Quatro painéis:
+O compose provisiona o Grafana com datasource Prometheus e um dashboard pré-carregado — abra http://localhost:3000 e procure por **ConversorArquivos**. Seis painéis:
 
 1. **RPS por endpoint (API)** — taxa por `handler`.
 2. **Latência p95 por endpoint (API)** — `histogram_quantile(0.95, ...)` sobre o bucket de duração.
 3. **Jobs criados por operation** — stacked.
-4. **Jobs finalizados por status** — stacked, cores fixas (verde `done`, vermelho `failed`, laranja `unsupported`).
+4. **Jobs finalizados por status** — stacked, cores fixas (verde `done`, vermelho `failed`, laranja `unsupported`, roxo `reaped`).
+5. **Fila do Celery e jobs em andamento** — mensagens na fila e jobs em `PENDING`/`PROCESSING`.
+6. **Idade do job PENDING mais antigo** — com a faixa vermelha a partir de 5 min, o limite do alerta `ConversorQueueStalled`.
+
+Os alertas disparados aparecem como faixas vermelhas em todos os painéis (anotação sobre a série `ALERTS` do Prometheus), então dá para ver o alerta junto da métrica que o causou.
 
 Prometheus (http://localhost:9090) retém 7 dias no volume `conversor-prometheus`.
+
+### Alertas
+
+As regras ficam em `monitoring/alerts.yml` e o Prometheus as avalia a cada 15 s:
+
+| Alerta | Severidade | Dispara quando |
+|---|---|---|
+| `ConversorWorkerDown` | critical | nenhum worker responde ao scrape por 1 min |
+| `ConversorApiDown` | critical | a API não responde ao scrape por 1 min |
+| `ConversorQueueStalled` | warning | o job `PENDING` mais antigo passa de 5 min, por 2 min |
+| `ConversorHighFailureRate` | warning | mais de 25% dos jobs dos últimos 10 min terminam em `failed` ou `reaped` (com pelo menos 5 jobs), por 5 min |
+| `ConversorSlowProcessing` | warning | o p95 de uma operation passa de 4 min, por 15 min |
+
+Os alertas seguem para o Alertmanager (http://localhost:9093), que os agrupa por nome e aplica uma regra de inibição: com `ConversorWorkerDown` disparado, `ConversorQueueStalled` e `ConversorHighFailureRate` ficam suprimidos, porque são consequência do mesmo problema. Na interface, eles só aparecem marcando **Inhibited** no filtro. O receiver `padrao` não tem integração configurada; é nele que entraria um Slack, e-mail ou PagerDuty. Os silences ficam no volume `conversor-alertmanager` e sobrevivem a um restart.
+
+Para ver na prática: `docker compose stop worker`, envie uma conversão pelo front e aguarde. Em ~2 min o `ConversorWorkerDown` aparece no Alertmanager. Em ~7 min o `ConversorQueueStalled` dispara no Prometheus, mas chega ao Alertmanager como inibido. Depois, `docker compose start worker`.
+
+As regras têm testes unitários em `monitoring/alerts.test.yml` (7 cenários, rodados com `promtool test rules`), que simulam séries temporais e conferem quais alertas disparam, com quais labels e anotações.
 
 ### Logs estruturados JSON
 
@@ -407,11 +438,12 @@ Os 5 testes usam a tela em :8081 como uma pessoa usaria, num Chromium de verdade
 
 ## Integração contínua
 
-O workflow `.github/workflows/ci.yml` roda a cada push e pull request na branch `main`, com seis jobs:
+O workflow `.github/workflows/ci.yml` roda a cada push e pull request na branch `main`, com sete jobs:
 
 - **`lint`** — confere se o `poetry.lock` está em dia com o `pyproject.toml` (`poetry check --lock`) e roda o Ruff sobre todo o código.
 - **`test`** — sobe Postgres, Redis e MinIO via `docker compose`, instala Python 3.13 + Poetry e os binários de sistema dos processors (FFmpeg, Tesseract com `eng`/`por` e LibreOffice headless) no runner, aplica migrations Alembic, inicia o worker Celery em background e executa toda a suite `pytest` com cobertura (pytest-cov). A tabela de cobertura vai para o resumo do run, o relatório HTML fica como artefato `coverage-html`, e o job reprova se a cobertura ficar abaixo de 90%.
-- **`k8s`** — renderiza os manifests com `kubectl kustomize k8s` e valida o resultado com [kubeconform](https://github.com/yannh/kubeconform) em modo `-strict` (campo desconhecido ou com tipo errado reprova o build). Antes disso, compara os arquivos do Grafana em `monitoring/` com as cópias em `k8s/monitoring/`.
+- **`k8s`** — renderiza os manifests com `kubectl kustomize k8s` e valida o resultado com [kubeconform](https://github.com/yannh/kubeconform) em modo `-strict` (campo desconhecido ou com tipo errado reprova o build). Antes disso, compara os arquivos do Grafana e as regras de alerta em `monitoring/` com as cópias em `k8s/monitoring/`.
+- **`monitoring`** — valida as duas configs do Prometheus (compose e cluster) com `promtool check config`, roda os testes das regras de alerta com `promtool test rules` e confere o `alertmanager.yml` com `amtool check-config`. Uma regra com sintaxe errada ou um limite alterado sem atualizar o teste reprova o push.
 - **`frontend`** — roda os testes com Jest e cobertura (piso de 90% das linhas; relatório HTML no artefato `frontend-coverage-html`), builda a imagem de produção com o lint como erro (`CI=true`) e valida a config do nginx com `nginx -t`.
 - **`deploy`** — valida o `docker-compose.prod.yml` com `docker compose config -q`, usando o `.env.prod.example` como `.env.prod`, e o `deploy/Caddyfile` com `caddy validate`, usando um hash gerado na hora. Uma variável obrigatória esquecida no exemplo ou um erro de sintaxe no Caddyfile reprovam o push, em vez de aparecer só no deploy.
 - **`e2e`** — sobe API, worker e frontend com `docker compose up --build`, espera a API responder através do nginx e roda os testes Playwright num Chromium headless. O relatório HTML, com vídeo e trace dos testes que falharem, fica no artefato `playwright-report`; em caso de falha, o job também despeja os logs dos containers.
@@ -449,10 +481,10 @@ deploy/               Caddyfile do compose de produção (docker-compose.prod.ym
 e2e/                  Testes de ponta a ponta (Playwright) contra a stack do compose
 frontend/             React (CRA) + nginx com proxy para a API
 k8s/                  Manifests Kustomize (frontend, api, worker, beat, postgres, redis, minio, prometheus, grafana)
-├── monitoring/       Configs do Prometheus/Grafana para o cluster
+├── monitoring/       Configs do Prometheus/Grafana e regras de alerta para o cluster
 └── load-images.ps1   Build + import das imagens no nó do kind
 migrations/           Alembic
-monitoring/           Configs do Prometheus/Grafana para o compose
+monitoring/           Prometheus, regras de alerta (+ testes), Alertmanager e Grafana para o compose
 tests/
 ├── processors/       Testes unitários dos processors
 ├── integration/      End-to-end contra Postgres/Redis/MinIO reais do compose
@@ -483,6 +515,9 @@ tests/
 - **Portas do cluster separadas das do compose** — o cluster publica em 18081/19000/13000/19090. Quando os dois disputavam as mesmas portas do host, o container do compose que perdia a porta ficava `Up` mas sem rede, e só voltava com `--force-recreate`. MinIO e Prometheus ganharam um Service `-public` à parte para que o tráfego interno continue em `minio:9000` e `prometheus:9090`.
 - **Métricas do worker em modo multiprocess** — com o pool prefork do Celery, as tasks rodam nos processos filhos, mas o HTTP server de métricas fica no pai. Com `PROMETHEUS_MULTIPROC_DIR`, cada filho grava as métricas em arquivo e o `MultiProcessCollector` soma tudo no scrape. Sem isso, `jobs_finished_total` e `job_processing_seconds` nunca apareciam.
 - **Prometheus com `dns_sd_configs` no Service headless do worker** — cada réplica vira um target próprio. Um target estático `worker:9100` cairia em um pod aleatório a cada scrape.
+- **Métricas de fila na API, não no worker** — a métrica precisa existir justamente quando o worker cai, que é quando a fila cresce. A API tem um processo e uma réplica, então cada scrape lê o Redis (`LLEN`) e o Postgres uma vez só, sem duplicar série. As leituras rodam fora do tracing, senão cada scrape geraria um trace novo a cada 15 s. Se o Redis ou o banco falharem, só a família afetada some do `/metrics`, que continua respondendo.
+- **`absent(up{...} == 1)` nos alertas de serviço fora** — `up == 0` só dispara se o target existir e falhar. No cluster, um worker sem pods some da descoberta por DNS e deixa de ter série `up`, então a regra nunca dispararia. Com `absent`, o alerta vale para os dois casos: target caído ou target que nem existe.
+- **Alertmanager só no compose** — no cluster, o Prometheus avalia as mesmas regras (dá para vê-las em `/alerts`), mas não tem para onde mandar. Sem receiver de verdade, um Alertmanager a mais no kind seria só mais um pod para manter. Ligá-lo é um Deployment e um bloco `alerting:` no `k8s/monitoring/prometheus.yml`.
 - **Reaper de jobs presos** — se um worker morre no meio de um job, ou a mensagem se perde na fila, o job ficaria em `PENDING`/`PROCESSING` para sempre. Uma task periódica do Celery beat (a cada minuto) marca como `FAILED` os jobs parados há mais de 15 min em `PENDING` ou 12 min em `PROCESSING`, com uma mensagem pedindo novo envio, e dispara o webhook se houver `callback_url`. O limite de `PROCESSING` fica acima do `task_time_limit` de 10 min do Celery, para nunca encerrar um job que ainda está dentro do tempo. O worker só assume um job com um `UPDATE ... WHERE status = 'PENDING'` atômico: se o reaper chegou antes, a task desiste em vez de processar um job já encerrado. Na métrica, esses casos aparecem como `status="reaped"`. O frontend tem uma rede de segurança própria e para de consultar depois de 30 min.
 - **Falha rápida com a fila fora do ar** — o `POST /jobs` publica a task com `ignore_result=True`. Sem isso, o Celery tenta se inscrever no result backend antes de publicar e, com o Redis fora, a requisição ficava travada por mais de 50 s. Agora a API responde `503` na hora e desfaz a linha no banco e o arquivo no MinIO, sem deixar órfãos.
 - **Retenção de 24 h com limpeza periódica** — sem prazo, o MinIO cresceria para sempre com arquivos que ninguém vai baixar de novo. A cada 15 min, uma task do beat pega até 200 jobs finalizados há mais de 24 h e apaga a entrada e o resultado; só depois disso marca `files_purged_at`. Se o MinIO cair no meio, o lote para e esses jobs voltam na rodada seguinte, então nenhum fica marcado com o arquivo ainda lá. Um índice parcial (`WHERE files_purged_at IS NULL`) mantém a busca barata mesmo com o histórico crescendo. A linha do job continua no banco: o histórico e as métricas não se perdem, só os arquivos.
