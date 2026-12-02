@@ -59,6 +59,7 @@ Fluxo:
 4. Worker atualiza o `Job` no Postgres (status, `output_key`, `result_metadata`, `finished_at`).
 5. Se o cliente informou `callback_url`, o worker enfileira a task `deliver_webhook`, que envia o resultado assinado com HMAC-SHA256 (retry exponencial pela fila).
 6. Cliente consulta `GET /jobs/{id}`. Com o job em `DONE`, a resposta traz `download_url`, que aponta para `GET /jobs/{id}/download` e entrega o arquivo pela própria API. Esse é o caminho que o frontend usa. Quando `MINIO_PUBLIC_ENDPOINT` está definido, a resposta também traz `output_url`, um link presigned para baixar direto do storage.
+7. Enquanto o job está em `PENDING` ou `PROCESSING`, `POST /jobs/{id}/cancel` o marca como `CANCELED`. Na fila, o worker nem chega a processá-lo; em processamento, o worker interrompe a conversão e descarta o que já tinha gerado.
 
 ---
 
@@ -274,6 +275,14 @@ Passe `-F "callback_url=https://seu-endpoint/..."` no `POST /jobs`. Ao finalizar
 
 O `callback_url` precisa usar `http` ou `https`, não pode ter credenciais na URL e tem limite de 2048 caracteres. O host é resolvido no `POST /jobs` e todos os IPs retornados precisam ser públicos: `localhost`, faixas privadas, link-local (inclusive `169.254.169.254`, o metadata de nuvem) e nomes internos como `minio` ou `postgres` levam `400` antes do upload. O worker repete a checagem logo antes de enviar, porque o DNS pode mudar entre a criação do job e o disparo. Para testar com um receptor local, use `WEBHOOK_ALLOW_PRIVATE_TARGETS=true` no `.env`. O padrão é `false`.
 
+### 5. Cancelar um job
+
+```bash
+curl -X POST http://localhost:8000/jobs/9a7b1c2d-3e4f-5061-7283-94a5b6c7d8e9/cancel
+```
+
+Devolve o job com `"status": "CANCELED"` e `finished_at` preenchido. Cancelar de novo um job já cancelado devolve o mesmo job, sem erro; um job que já terminou (`DONE` ou `FAILED`) leva `409`, e um id inexistente leva `404`. Se o job tinha `callback_url`, o webhook é disparado com `"event": "job.canceled"`. Na tela, o botão **Cancelar conversão** aparece enquanto o job está na fila ou convertendo.
+
 ---
 
 ## Rate limiting
@@ -282,6 +291,7 @@ Por padrão (configurável no `.env`):
 
 - `POST /jobs` — **10 requisições/minuto por IP**
 - `GET /jobs/{id}` e `GET /jobs` — **60 requisições/minuto por IP**
+- `POST /jobs/{id}/cancel` — **60 requisições/minuto por IP** (mesma variável `RATE_LIMIT_GET_JOB`)
 
 Quando excedido, a API responde `429 Too Many Requests`.
 
@@ -309,7 +319,7 @@ Métricas de negócio (em `app/metrics.py`, compartilhadas entre API e worker):
 | Métrica | Labels | Descrição |
 |---|---|---|
 | `jobs_created_total` | `operation` | Jobs criados por tipo de operação |
-| `jobs_finished_total` | `operation`, `status` | Jobs finalizados (`done` / `failed` / `unsupported` / `reaped`) |
+| `jobs_finished_total` | `operation`, `status` | Jobs finalizados (`done` / `failed` / `unsupported` / `reaped` / `canceled`) |
 | `job_processing_seconds` | `operation` | Histograma do tempo de processamento (0.1s → 300s) |
 
 Métricas de fila (em `app/queue_metrics.py`, só na API, lidas a cada scrape):
@@ -329,7 +339,7 @@ O compose provisiona o Grafana com datasource Prometheus e um dashboard pré-car
 1. **RPS por endpoint (API)** — taxa por `handler`.
 2. **Latência p95 por endpoint (API)** — `histogram_quantile(0.95, ...)` sobre o bucket de duração.
 3. **Jobs criados por operation** — stacked.
-4. **Jobs finalizados por status** — stacked, cores fixas (verde `done`, vermelho `failed`, laranja `unsupported`, roxo `reaped`).
+4. **Jobs finalizados por status** — stacked, cores fixas (verde `done`, vermelho `failed`, laranja `unsupported`, roxo `reaped`, cinza `canceled`).
 5. **Fila do Celery e jobs em andamento** — mensagens na fila e jobs em `PENDING`/`PROCESSING`.
 6. **Idade do job PENDING mais antigo** — com a faixa vermelha a partir de 5 min, o limite do alerta `ConversorQueueStalled`.
 
@@ -413,7 +423,7 @@ docker compose run --rm --no-deps --entrypoint="" worker pytest \
 
 > No PowerShell, use `--entrypoint=""` com o sinal de igual — sem ele o PS descarta a string vazia.
 
-Cobertura atual: **420+ testes** em 34 suites — processors (unit), progresso do FFmpeg, webhook (com e sem retry), rate limit, reaper de jobs presos, retenção de arquivos, spans do tracing e integração end-to-end (POST → worker → GET → MinIO).
+Cobertura atual: **430+ testes** em 36 suites — processors (unit), progresso do FFmpeg, webhook (com e sem retry), rate limit, reaper de jobs presos, retenção de arquivos, cancelamento, spans do tracing e integração end-to-end (POST → worker → GET → MinIO).
 
 Frontend (Node 22):
 
@@ -432,7 +442,7 @@ npx playwright install chromium
 npx playwright test
 ```
 
-Os 5 testes usam a tela em :8081 como uma pessoa usaria, num Chromium de verdade: convertem uma imagem e conferem o arquivo baixado, acompanham a barra de progresso de um vídeo até o WebM, recarregam a página no meio da conversão, enviam um arquivo corrompido e confirmam que o nginx bloqueia a listagem de jobs. O vídeo de teste é gerado pelo FFmpeg do próprio worker, então a máquina não precisa dele. Com `--headed` o navegador aparece; com `--ui`, cada passo fica navegável com print da tela.
+Os 7 testes usam a tela em :8081 como uma pessoa usaria, num Chromium de verdade: convertem uma imagem e conferem o arquivo baixado, acompanham a barra de progresso de um vídeo até o WebM, recarregam a página no meio da conversão, enviam um arquivo corrompido, cancelam um vídeo no meio da conversão e confirmam que o nginx bloqueia a listagem de jobs e só aceita `POST` no cancelamento. O vídeo de teste é gerado pelo FFmpeg do próprio worker, então a máquina não precisa dele. Com `--headed` o navegador aparece; com `--ui`, cada passo fica navegável com print da tela.
 
 ---
 
@@ -519,6 +529,7 @@ tests/
 - **`absent(up{...} == 1)` nos alertas de serviço fora** — `up == 0` só dispara se o target existir e falhar. No cluster, um worker sem pods some da descoberta por DNS e deixa de ter série `up`, então a regra nunca dispararia. Com `absent`, o alerta vale para os dois casos: target caído ou target que nem existe.
 - **Alertmanager só no compose** — no cluster, o Prometheus avalia as mesmas regras (dá para vê-las em `/alerts`), mas não tem para onde mandar. Sem receiver de verdade, um Alertmanager a mais no kind seria só mais um pod para manter. Ligá-lo é um Deployment e um bloco `alerting:` no `k8s/monitoring/prometheus.yml`.
 - **Reaper de jobs presos** — se um worker morre no meio de um job, ou a mensagem se perde na fila, o job ficaria em `PENDING`/`PROCESSING` para sempre. Uma task periódica do Celery beat (a cada minuto) marca como `FAILED` os jobs parados há mais de 15 min em `PENDING` ou 12 min em `PROCESSING`, com uma mensagem pedindo novo envio, e dispara o webhook se houver `callback_url`. O limite de `PROCESSING` fica acima do `task_time_limit` de 10 min do Celery, para nunca encerrar um job que ainda está dentro do tempo. O worker só assume um job com um `UPDATE ... WHERE status = 'PENDING'` atômico: se o reaper chegou antes, a task desiste em vez de processar um job já encerrado. Na métrica, esses casos aparecem como `status="reaped"`. O frontend tem uma rede de segurança própria e para de consultar depois de 30 min.
+- **Cancelamento cooperativo, sem `revoke(terminate=True)`** — matar o processo do Celery interromperia a conversão na hora, mas o sinal pega o processo filho em qualquer ponto: no meio de um upload para o MinIO ou de um commit, e com o pool prefork pode até acertar outra task que assumiu o mesmo processo. Em vez disso, a API só grava `CANCELED` com um `UPDATE ... WHERE status IN ('PENDING', 'PROCESSING')` atômico, e o worker percebe sozinho: um job em `PENDING` não passa pela claim, e um em `PROCESSING` é interrompido no próximo reporte de progresso, quando o `UPDATE` do progresso não encontra mais o job em `PROCESSING`. Nesse ponto o FFmpeg é encerrado, o resultado parcial é apagado do MinIO e a finalização também é condicional, então um job cancelado nunca volta a `DONE`. O custo é que conversões sem progresso (imagem, PDF, OCR) só param no fim, mas elas levam segundos. O webhook `job.canceled` sai da API, na hora do cancelamento, sem esperar o worker.
 - **Falha rápida com a fila fora do ar** — o `POST /jobs` publica a task com `ignore_result=True`. Sem isso, o Celery tenta se inscrever no result backend antes de publicar e, com o Redis fora, a requisição ficava travada por mais de 50 s. Agora a API responde `503` na hora e desfaz a linha no banco e o arquivo no MinIO, sem deixar órfãos.
 - **Retenção de 24 h com limpeza periódica** — sem prazo, o MinIO cresceria para sempre com arquivos que ninguém vai baixar de novo. A cada 15 min, uma task do beat pega até 200 jobs finalizados há mais de 24 h e apaga a entrada e o resultado; só depois disso marca `files_purged_at`. Se o MinIO cair no meio, o lote para e esses jobs voltam na rodada seguinte, então nenhum fica marcado com o arquivo ainda lá. Um índice parcial (`WHERE files_purged_at IS NULL`) mantém a busca barata mesmo com o histórico crescendo. A linha do job continua no banco: o histórico e as métricas não se perdem, só os arquivos.
 - **Mensagem de erro sem detalhe interno** — o `error_message` vai para o frontend e para o webhook, então só passam as mensagens que os processors escrevem para erro de entrada ou de parâmetro (`ValueError`), com caminhos absolutos trocados por `<arquivo>` e corte em 300 caracteres. Falhas de storage, de banco ou bugs viram uma mensagem genérica, e o traceback completo fica só no log JSON, junto do `job_id`.
@@ -527,7 +538,7 @@ tests/
 - **Containers sem root** — API, worker e beat rodam com o UID 10001, e o frontend usa a variante `nginx-unprivileged` (UID 101, porta 8080). O código em `/code` continua do root, então o processo não consegue alterá-lo. No Kubernetes, `runAsNonRoot`, `allowPrivilegeEscalation: false` e `drop: ["ALL"]` fazem o cluster recusar o pod se a imagem voltar a rodar como root.
 - **`poetry.lock` versionado** — as imagens da API e do worker e o CI instalam exatamente as mesmas versões. Sem o lock, cada build resolvia os `^` do `pyproject.toml` na hora, e duas imagens buildadas em dias diferentes podiam divergir sem nenhuma mudança no código. O `COPY` dos Dockerfiles exige o arquivo, e o job `lint` reprova o push se o `pyproject.toml` mudar sem o lock acompanhar. Atualizar dependência vira um diff revisável.
 - **Cobertura com piso medido, não chutado** — o CI é o único lugar onde a suíte inteira roda num processo só, com todos os binários dos processors, então o número de referência vem de lá (92% com branch coverage, que conta os dois lados de cada `if`). O piso de 90% deixa folga para refactors e reprova código novo sem teste. O código executado pelo worker Celery em background não entra na medição, mas processors e tasks também são chamados direto pelos testes.
-- **Poucos testes de ponta a ponta, nos caminhos que importam** — os testes unitários e de integração verificam cada peça isolada, mas nenhum percorre navegador → nginx → API → fila → worker → MinIO → download. Um campo renomeado na API com o teste do front ainda usando o nome antigo, uma regra do nginx bloqueando uma rota da tela ou um build do React quebrado só dentro da imagem passariam por todos eles. Os testes E2E ficam numa pasta própria (`e2e/`), para o Playwright e os browsers não entrarem nas dependências do front, e são só 5: E2E é lento e depende da stack inteira, então cobre o fluxo principal e deixa os detalhes para os testes rápidos.
+- **Poucos testes de ponta a ponta, nos caminhos que importam** — os testes unitários e de integração verificam cada peça isolada, mas nenhum percorre navegador → nginx → API → fila → worker → MinIO → download. Um campo renomeado na API com o teste do front ainda usando o nome antigo, uma regra do nginx bloqueando uma rota da tela ou um build do React quebrado só dentro da imagem passariam por todos eles. Os testes E2E ficam numa pasta própria (`e2e/`), para o Playwright e os browsers não entrarem nas dependências do front, e são só 7: E2E é lento e depende da stack inteira, então cobre o fluxo principal e deixa os detalhes para os testes rápidos.
 - **Caddy na frente do compose de produção** — numa VM única, o Caddy resolve HTTPS (emissão e renovação automáticas) e basic auth com uma config de 25 linhas, sem certbot nem cron. O nginx do front continua responsável pela allowlist de rotas e pela chave da API, e passa a confiar no `X-Forwarded-For` só da rede interna do compose (`TRUSTED_PROXY_CIDR`). O HSTS ficou de fora de propósito: testando com `DOMAIN=localhost`, o navegador gravaria a regra para `localhost` e passaria a forçar HTTPS também no `localhost:8081` do ambiente de dev.
 - **Tracing sem o Redis** — o Redis é o broker do Celery, e instrumentá-lo encheria cada trace de `BRPOP`, `PUBLISH` e polling do result backend, comandos da fila e não do job. A ligação entre API e worker já vem da instrumentação do Celery, que propaga o contexto na mensagem. Os buracos que sobravam no trace, de ~60 ms na API e ~70 ms no worker, eram o MinIO e o processor, que ganharam spans manuais.
 - **Instrumentador do SQLAlchemy com `skip_dep_check=True`** — o projeto usa SQLAlchemy 2.1, e o `opentelemetry-instrumentation-sqlalchemy` ainda declara suporte só até < 2.1, então sem a flag ele se recusa a instrumentar em silêncio. A instrumentação usa apenas os eventos de engine, que não mudaram na 2.1, e a suíte de tracing confere os spans de SQL. O instrumentador importa `sqlalchemy.ext.asyncio` mesmo num projeto síncrono, por isso o SQLAlchemy entrou com o extra `asyncio`, que traz o `greenlet`.
