@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+import signal
 import subprocess
 import tempfile
 from io import BytesIO
@@ -66,6 +67,31 @@ def test_timeout_mata_o_ffmpeg(sample_mp4, monkeypatch):
     monkeypatch.setattr(video_transcode, "VIDEO_TIMEOUT_SECONDS", 0)
     with pytest.raises(ValueError, match="timeout"):
         transcode(BytesIO(sample_mp4), {"format": "webm"})
+
+
+def test_excecao_no_progresso_mata_o_ffmpeg(sample_mp4, monkeypatch):
+    processos: list[subprocess.Popen] = []
+    popen = subprocess.Popen
+
+    def registra(*args, **kwargs):
+        processo = popen(*args, **kwargs)
+        processos.append(processo)
+        return processo
+
+    monkeypatch.setattr(base.subprocess, "Popen", registra)
+
+    class Interrompido(Exception):
+        pass
+
+    def interrompe(_fracao):
+        raise Interrompido
+
+    with reporting_progress(interrompe), pytest.raises(Interrompido):
+        transcode(BytesIO(sample_mp4), {"format": "webm"})
+
+    ffmpeg = [p for p in processos if p.args[0] == "ffmpeg"]
+    assert len(ffmpeg) == 1
+    assert ffmpeg[0].returncode == -signal.SIGKILL
 
 
 def test_probe_duration_le_a_duracao(sample_mp4, tmp_path):

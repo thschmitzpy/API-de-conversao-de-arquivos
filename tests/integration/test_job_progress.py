@@ -120,10 +120,11 @@ def test_writer_ignora_porcentagem_que_nao_avanca(relogio):
     assert _progress(job_id) == 50
 
 
-def test_writer_nao_grava_em_job_encerrado(relogio):
-    job_id = _create_job(JobStatus.FAILED, error_message=tasks.REAPED_ERROR_MESSAGE)
+@pytest.mark.parametrize("status", [JobStatus.FAILED, JobStatus.CANCELED])
+def test_writer_interrompe_job_que_saiu_de_processing(relogio, status):
+    job_id = _create_job(status)
 
-    with SessionLocal() as db:
+    with SessionLocal() as db, pytest.raises(tasks.JobInterrupted):
         tasks._progress_writer(db, job_id)(0.5)
 
     assert _progress(job_id) is None

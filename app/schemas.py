@@ -162,7 +162,7 @@ class JobListResponse(BaseModel):
 
 
 class WebhookPayload(BaseModel):
-    event: Literal["job.completed", "job.failed"]
+    event: Literal["job.completed", "job.failed", "job.canceled"]
     job_id: uuid.UUID
     status: JobStatus
     operation: str

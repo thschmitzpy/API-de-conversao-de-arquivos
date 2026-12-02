@@ -44,13 +44,13 @@ def _erro_http(status: int) -> httpx.HTTPStatusError:
     return httpx.HTTPStatusError(str(status), request=request, response=response)
 
 
-def _create_job(**fields) -> str:
+def _create_job(status: JobStatus = JobStatus.FAILED, **fields) -> str:
     job_id = uuid.uuid4()
     with SessionLocal() as db:
         db.add(
             Job(
                 id=job_id,
-                status=JobStatus.FAILED,
+                status=status,
                 operation="image.thumbnail",
                 input_key=f"{job_id}/test.png",
                 input_filename="test.png",
@@ -82,6 +82,16 @@ def test_entrega_com_sucesso_marca_job(receptor):
     job = _load_job(job_id)
     assert job.callback_attempts == 1
     assert job.callback_delivered_at is not None
+
+
+def test_job_cancelado_envia_evento_job_canceled(receptor):
+    job_id = _create_job(JobStatus.CANCELED)
+
+    tasks.deliver_webhook.apply(args=[job_id])
+
+    assert len(receptor.payloads) == 1
+    assert receptor.payloads[0].event == "job.canceled"
+    assert receptor.payloads[0].status == JobStatus.CANCELED
 
 
 def test_5xx_retenta_ate_o_limite(receptor, monkeypatch):

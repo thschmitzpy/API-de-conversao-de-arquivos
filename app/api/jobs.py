@@ -1,5 +1,6 @@
 import io
 import json
+import logging
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -46,6 +47,9 @@ from app.storage.minio_client import (
 )
 from app.tracing import tag_job
 from app.webhook.url_guard import UnsafeCallbackUrl, validate_callback_url
+
+
+logger = logging.getLogger(__name__)
 
 
 def _error(description: str, example: str) -> dict[str, Any]:
@@ -399,6 +403,8 @@ def cancel_job(
     if job is not None:
         tag_job(str(job.id), job.operation)
         JOBS_FINISHED.labels(operation=job.operation, status="canceled").inc()
+        if job.callback_url:
+            _enqueue_webhook(job.id)
         return _status_response(request, job)
 
     job = db.get(Job, job_id)
@@ -410,6 +416,22 @@ def cancel_job(
             f"Job ja finalizado (status: {job.status.value})",
         )
     return _status_response(request, job)
+
+
+def _enqueue_webhook(job_id: uuid.UUID) -> None:
+    # O cancelamento ja esta gravado; fila fora do ar nao deve virar erro para o cliente.
+    try:
+        celery_app.send_task(
+            "app.workers.tasks.deliver_webhook",
+            args=[str(job_id)],
+            ignore_result=True,
+        )
+    except Exception:
+        logger.warning(
+            "Falha ao enfileirar webhook de cancelamento",
+            extra={"job_id": str(job_id)},
+            exc_info=True,
+        )
 
 
 def _download_filename(job: Job) -> str:

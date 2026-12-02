@@ -34,6 +34,19 @@ _PAYLOAD_EXAMPLES: dict[str, Any] = {
             "finished_at": "2026-10-19T14:35:41.087000Z",
         },
     },
+    "canceled": {
+        "summary": "Job cancelado",
+        "value": {
+            "event": "job.canceled",
+            "job_id": "5e8d2a1f-6c3b-4f7e-9a0d-8b1c2e3f4a5b",
+            "status": "CANCELED",
+            "operation": "video.transcode",
+            "output_url": None,
+            "result_metadata": None,
+            "error_message": None,
+            "finished_at": "2026-10-19T14:38:12.334000Z",
+        },
+    },
 }
 
 
@@ -41,7 +54,8 @@ def _description() -> str:
     settings = get_settings()
     return f"""
     Enviado pelo worker para a `callback_url` informada no `POST /jobs` quando o job
-    termina, com sucesso (`job.completed`) ou com erro (`job.failed`).
+    termina, com sucesso (`job.completed`), com erro (`job.failed`) ou cancelado pelo
+    `POST /jobs/{{id}}/cancel` (`job.canceled`).
 
     ## Verificando a assinatura
 
@@ -85,7 +99,7 @@ def _job_finished(
             Header(description="Unix timestamp (segundos) do envio, coberto pela assinatura"),
         ],
         x_conversor_event: Annotated[
-            Literal["job.completed", "job.failed"],
+            Literal["job.completed", "job.failed", "job.canceled"],
             Header(description="Mesmo valor do campo `event` do payload"),
         ],
 ) -> None:

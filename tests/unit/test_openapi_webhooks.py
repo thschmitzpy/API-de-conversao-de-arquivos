@@ -11,7 +11,7 @@ def test_webhook_job_finished_usa_webhook_payload():
     body = _webhook_spec()["requestBody"]["content"]["application/json"]
 
     assert body["schema"]["$ref"].endswith("/WebhookPayload")
-    assert set(body["examples"]) == {"completed", "failed"}
+    assert set(body["examples"]) == {"completed", "failed", "canceled"}
 
 
 def test_webhook_documenta_headers_de_assinatura():

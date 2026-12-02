@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from celery.utils.log import get_task_logger
 from opentelemetry import trace
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, case, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.broker.celery_app import celery_app
@@ -69,6 +69,15 @@ _ABSOLUTE_PATH = re.compile(r"(?<![\w/])/[\w.-]+(?:/[\w.-]+)+")
 PURGE_BATCH_SIZE = 200
 
 PROGRESS_MIN_INTERVAL_SECONDS = 1.0
+
+_WEBHOOK_EVENTS = {
+    JobStatus.DONE: "job.completed",
+    JobStatus.CANCELED: "job.canceled",
+}
+
+
+class JobInterrupted(Exception):
+    """O job saiu de PROCESSING (cancelado ou encerrado pelo reaper) no meio do processamento."""
 
 
 @celery_app.task(name="app.workers.tasks.process_job")
@@ -134,28 +143,47 @@ def process_job(job_id: str) -> None:
                     content_type=result.output_content_type,
                 )
 
-                job.output_key = output_key
-                job.output_content_type = result.output_content_type
-                job.result_metadata = result.result_metadata
-                if job.progress is not None:
-                    job.progress = 100
-                job.status = JobStatus.DONE
-                job.finished_at = datetime.now(timezone.utc)
-                db.commit()
+                finished = _finish(
+                    db,
+                    job_uuid,
+                    status=JobStatus.DONE,
+                    output_key=output_key,
+                    output_content_type=result.output_content_type,
+                    result_metadata=result.result_metadata,
+                    progress=case((Job.progress.is_not(None), 100)),
+                )
+                if not finished:
+                    _discard_output(settings.minio_bucket_output, output_key, job_id)
+                    raise JobInterrupted
                 logger.info(
                     "Job concluido",
                     extra={"job_id": job_id, "operation": operation},
                 )
                 JOBS_FINISHED.labels(operation=operation, status="done").inc()
 
+            except JobInterrupted:
+                db.rollback()
+                logger.warning(
+                    "Job encerrado durante o processamento, resultado descartado",
+                    extra={"job_id": job_id, "operation": operation},
+                )
+                return
+
             except Exception as exc:
                 db.rollback()
-                job = db.get(Job, job_uuid)
-                if job is not None:
-                    job.status = JobStatus.FAILED
-                    job.error_message = _public_error_message(exc)
-                    job.finished_at = datetime.now(timezone.utc)
-                    db.commit()
+                failed = _finish(
+                    db,
+                    job_uuid,
+                    status=JobStatus.FAILED,
+                    error_message=_public_error_message(exc),
+                )
+                if not failed:
+                    logger.warning(
+                        "Job encerrado durante o processamento",
+                        extra={"job_id": job_id, "operation": operation},
+                        exc_info=True,
+                    )
+                    return
                 logger.exception(
                     "Job falhou",
                     extra={"job_id": job_id, "operation": operation},
@@ -248,6 +276,27 @@ def purge_expired_files() -> int:
     return purged
 
 
+def _finish(db: Session, job_uuid: uuid.UUID, **values) -> bool:
+    finished = db.execute(
+        update(Job)
+        .where(Job.id == job_uuid, Job.status == JobStatus.PROCESSING)
+        .values(finished_at=datetime.now(timezone.utc), **values)
+    ).rowcount
+    db.commit()
+    return bool(finished)
+
+
+def _discard_output(bucket: str, key: str, job_id: str) -> None:
+    try:
+        delete_object(bucket, key)
+    except Exception:
+        logger.warning(
+            "Falha ao descartar resultado de job encerrado",
+            extra={"job_id": job_id},
+            exc_info=True,
+        )
+
+
 def _progress_writer(db: Session, job_uuid: uuid.UUID) -> ProgressCallback:
     last_percent = -1
     last_write = 0.0
@@ -259,11 +308,11 @@ def _progress_writer(db: Session, job_uuid: uuid.UUID) -> ProgressCallback:
         if percent <= last_percent or now - last_write < PROGRESS_MIN_INTERVAL_SECONDS:
             return
         try:
-            db.execute(
+            updated = db.execute(
                 update(Job)
                 .where(Job.id == job_uuid, Job.status == JobStatus.PROCESSING)
                 .values(progress=percent)
-            )
+            ).rowcount
             db.commit()
         except Exception:
             db.rollback()
@@ -273,6 +322,8 @@ def _progress_writer(db: Session, job_uuid: uuid.UUID) -> ProgressCallback:
                 exc_info=True,
             )
             return
+        if not updated:
+            raise JobInterrupted
         last_percent, last_write = percent, now
 
     return write
@@ -326,7 +377,7 @@ def deliver_webhook(self, job_id: str) -> None:
                 key=job.output_key,
             )
 
-        event = "job.completed" if job.status == JobStatus.DONE else "job.failed"
+        event = _WEBHOOK_EVENTS.get(job.status, "job.failed")
         payload = WebhookPayload(
             event=event,
             job_id=job.id,
