@@ -307,9 +307,14 @@ body {
   color: var(--texto);
 }
 
-.botao--secundario:hover {
+.botao--secundario:hover:not(:disabled) {
   border-color: var(--primaria);
   color: var(--primaria);
+}
+
+.botao--secundario:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 
 .acoes {
@@ -375,6 +380,12 @@ body {
   font-weight: 600;
 }
 
+.etapa--cancelada {
+  border-top-color: var(--texto-suave);
+  color: var(--texto);
+  font-weight: 600;
+}
+
 .progresso {
   height: 8px;
   border-radius: 999px;
@@ -437,6 +448,12 @@ body {
 .alerta--erro {
   background: var(--erro-suave);
   color: var(--erro);
+}
+
+.alerta--neutro {
+  background: var(--fundo);
+  border: 1px solid var(--borda);
+  color: var(--texto);
 }
 
 @media (max-width: 560px) {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import useJobPolling from '../hooks/useJobPolling';
 import { formatarDuracao, formatarExpiracao } from '../formatar';
+import { mensagemDeErro } from '../services/api';
 import BotaoDownload from './BotaoDownload';
 
 const ETAPAS = ['Envio', 'Na fila', 'Processando', 'Pronto'];
@@ -20,6 +21,9 @@ function etapaAtual(jobId, job) {
   if (job.status === 'DONE') {
     return 3;
   }
+  if (job.status === 'CANCELED') {
+    return job.started_at ? 2 : 1;
+  }
   return 2;
 }
 
@@ -38,12 +42,12 @@ function BarraProgresso({ rotulo, valor }) {
   );
 }
 
-function classeEtapa(indice, atual, falhou, concluido) {
+function classeEtapa(indice, atual, desfecho, concluido) {
   if (concluido || indice < atual) {
     return 'etapa etapa--feita';
   }
   if (indice === atual) {
-    return falhou ? 'etapa etapa--falha' : 'etapa etapa--atual';
+    return `etapa etapa--${desfecho}`;
   }
   return 'etapa';
 }
@@ -57,8 +61,10 @@ export default function Andamento({
   onVoltarAoArquivo,
   onRecomecar,
 }) {
-  const { job, erro: erroConsulta, consultarDeNovo } = useJobPolling(jobId);
+  const { job, erro: erroConsulta, consultarDeNovo, cancelar } = useJobPolling(jobId);
   const titulo = useRef(null);
+  const [cancelando, setCancelando] = useState(false);
+  const [erroCancelamento, setErroCancelamento] = useState(null);
 
   useEffect(() => {
     titulo.current.focus();
@@ -67,7 +73,8 @@ export default function Andamento({
   const erroJob = job?.status === 'FAILED' ? job.error_message || 'O processamento falhou.' : null;
   const falha = erroEnvio || erroConsulta || erroJob;
   const concluido = job?.status === 'DONE';
-  const emAndamento = !falha && !concluido;
+  const cancelado = job?.status === 'CANCELED';
+  const emAndamento = !falha && !concluido && !cancelado;
   const etapa = etapaAtual(jobId, job);
   const porcentagemConversao = emAndamento && etapa === 2 ? job.progress ?? null : null;
   const duracao = concluido ? formatarDuracao(job.created_at, job.finished_at) : null;
@@ -101,7 +108,26 @@ export default function Andamento({
 
   const expirou = prazoVencido || Boolean(job?.files_purged_at);
   const validade = formatarExpiracao(expiraEm);
-  const anuncio = falha ? '' : concluido ? 'Conversão pronta para baixar.' : ANUNCIOS[etapa];
+  const anuncio = falha
+    ? ''
+    : concluido
+      ? 'Conversão pronta para baixar.'
+      : cancelado
+        ? 'Conversão cancelada.'
+        : ANUNCIOS[etapa];
+  const desfecho = falha ? 'falha' : cancelado ? 'cancelada' : 'atual';
+
+  async function cancelarConversao() {
+    setCancelando(true);
+    setErroCancelamento(null);
+    try {
+      await cancelar();
+    } catch (e) {
+      setErroCancelamento(mensagemDeErro(e));
+    } finally {
+      setCancelando(false);
+    }
+  }
 
   return (
     <section className="painel andamento">
@@ -120,7 +146,7 @@ export default function Andamento({
         {ETAPAS.map((nome, indice) => (
           <li
             key={nome}
-            className={classeEtapa(indice, etapa, Boolean(falha), concluido)}
+            className={classeEtapa(indice, etapa, desfecho, concluido)}
             aria-current={indice === etapa && !concluido ? 'step' : undefined}
           >
             {nome}
@@ -151,10 +177,33 @@ export default function Andamento({
         </p>
       )}
 
+      {emAndamento && jobId && (
+        <div className="acoes">
+          <button
+            type="button"
+            className="botao botao--secundario"
+            onClick={cancelarConversao}
+            disabled={cancelando}
+          >
+            {cancelando ? 'Cancelando…' : 'Cancelar conversão'}
+          </button>
+        </div>
+      )}
+
+      {emAndamento && erroCancelamento && (
+        <p className="alerta alerta--erro" role="alert">
+          Não foi possível cancelar. {erroCancelamento}
+        </p>
+      )}
+
       {falha && (
         <p className="alerta alerta--erro" role="alert">
           {falha}
         </p>
+      )}
+
+      {cancelado && (
+        <p className="alerta alerta--neutro">Conversão cancelada. Nenhum resultado foi gerado.</p>
       )}
 
       {concluido && (

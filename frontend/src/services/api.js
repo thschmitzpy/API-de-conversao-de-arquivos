@@ -23,6 +23,10 @@ export function consultarJob(jobId, signal) {
   return api.get(`/jobs/${jobId}`, { signal }).then((resposta) => resposta.data);
 }
 
+export function cancelarJob(jobId) {
+  return api.post(`/jobs/${jobId}/cancel`).then((resposta) => resposta.data);
+}
+
 export function urlDownload(jobId) {
   return `/api/jobs/${jobId}/download`;
 }

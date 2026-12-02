@@ -1,8 +1,9 @@
 import { act, renderHook } from '@testing-library/react';
-import { consultarJob } from '../services/api';
+import { cancelarJob, consultarJob } from '../services/api';
 import useJobPolling from './useJobPolling';
 
 jest.mock('../services/api', () => ({
+  cancelarJob: jest.fn(),
   consultarJob: jest.fn(),
   mensagemDeErro: () => 'erro da API',
 }));
@@ -21,6 +22,7 @@ async function avancar(ms) {
 beforeEach(() => {
   jest.useFakeTimers();
   consultarJob.mockReset();
+  cancelarJob.mockReset();
 });
 
 afterEach(() => {
@@ -77,4 +79,64 @@ test('consultarDeNovo retoma a consulta depois de um erro', async () => {
   expect(result.current.erro).toBeNull();
   expect(result.current.job.status).toBe('DONE');
   expect(consultarJob).toHaveBeenCalledTimes(2);
+});
+
+test('para de consultar quando o job é cancelado', async () => {
+  consultarJob.mockResolvedValue({ status: 'CANCELED' });
+
+  renderHook(() => useJobPolling('abc'));
+  await avancar(10000);
+
+  expect(consultarJob).toHaveBeenCalledTimes(1);
+});
+
+test('cancelar mostra o job cancelado na hora e encerra a consulta', async () => {
+  consultarJob
+    .mockResolvedValueOnce({ status: 'PROCESSING' })
+    .mockResolvedValue({ status: 'CANCELED' });
+  cancelarJob.mockResolvedValue({ status: 'CANCELED' });
+
+  const { result } = renderHook(() => useJobPolling('abc'));
+  await avancar(100);
+
+  await act(async () => {
+    await result.current.cancelar();
+  });
+  expect(result.current.job.status).toBe('CANCELED');
+  expect(cancelarJob).toHaveBeenCalledWith('abc');
+
+  await avancar(10000);
+  expect(result.current.job.status).toBe('CANCELED');
+  expect(consultarJob).toHaveBeenCalledTimes(2);
+});
+
+test('cancelar um job que já terminou consulta o desfecho sem erro', async () => {
+  consultarJob
+    .mockResolvedValueOnce({ status: 'PROCESSING' })
+    .mockResolvedValue({ status: 'DONE' });
+  cancelarJob.mockRejectedValue({ response: { status: 409 } });
+
+  const { result } = renderHook(() => useJobPolling('abc'));
+  await avancar(100);
+
+  await act(async () => {
+    await result.current.cancelar();
+  });
+  await avancar(100);
+
+  expect(result.current.job.status).toBe('DONE');
+  expect(result.current.erro).toBeNull();
+});
+
+test('cancelar repassa as outras falhas para a tela', async () => {
+  consultarJob.mockResolvedValue({ status: 'PROCESSING' });
+  cancelarJob.mockRejectedValue({ response: { status: 502 } });
+
+  const { result } = renderHook(() => useJobPolling('abc'));
+  await avancar(100);
+
+  await act(async () => {
+    await expect(result.current.cancelar()).rejects.toEqual({ response: { status: 502 } });
+  });
+  expect(result.current.job.status).toBe('PROCESSING');
 });

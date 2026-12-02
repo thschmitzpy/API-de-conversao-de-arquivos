@@ -68,6 +68,14 @@ server {
         proxy_pass http://api:8000;
     }
 
+    location ~ "^/api/jobs/[0-9a-fA-F-]{36}/cancel$" {
+        limit_except POST {
+            deny all;
+        }
+        rewrite ^/api/(.*)$ /$1 break;
+        proxy_pass http://api:8000;
+    }
+
     location /api/ {
         return 404;
     }

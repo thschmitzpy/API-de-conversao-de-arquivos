@@ -77,7 +77,25 @@ test('arquivo corrompido termina com a mensagem de erro do worker', async ({page
     await expect(page.getByRole('button', {name: 'Ajustar e tentar de novo'})).toBeVisible();
 });
 
+test('cancelar no meio da conversão encerra o job sem resultado', async ({page}) => {
+    await enviar(page, VIDEO, 'Converter para WebM');
+    await expect(page.getByRole('progressbar', {name: 'Conversão do arquivo'})).toBeVisible({timeout: 60_000});
+
+    await page.getByRole('button', {name: 'Cancelar conversão'}).click();
+
+    await expect(page.getByText('Conversão cancelada. Nenhum resultado foi gerado.')).toBeVisible();
+    await expect(page.getByRole('link', {name: 'Baixar resultado'})).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByText('Conversão cancelada. Nenhum resultado foi gerado.')).toBeVisible();
+});
+
+test('o proxy do front só aceita POST no cancelamento', async ({request}) => {
+    const rota = '/api/jobs/00000000-0000-0000-0000-000000000000/cancel';
+    expect((await request.get(rota)).status()).toBe(403);
+    expect((await request.post(rota)).status()).toBe(404);
+});
+
 test('o proxy do front não expõe a listagem de jobs', async ({request}) => {
     const resposta = await request.get('/api/jobs');
     expect(resposta.status()).toBe(403);
-});
+});

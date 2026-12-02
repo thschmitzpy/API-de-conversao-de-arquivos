@@ -1,5 +1,5 @@
 import axios from 'axios';
-  import { consultarJob, criarJob, mensagemDeErro, urlDownload } from './api';
+  import { cancelarJob, consultarJob, criarJob, mensagemDeErro, urlDownload } from './api';
 
   // O api.js cria a instância no import: o mock devolve sempre o mesmo objeto.
   jest.mock('axios', () => {
@@ -38,6 +38,13 @@ import axios from 'axios';
 
     expect(await consultarJob('abc', signal)).toEqual({ status: 'DONE' });
     expect(http.get).toHaveBeenCalledWith('/jobs/abc', { signal });
+  });
+
+  test('cancelarJob faz POST na rota de cancelamento', async () => {
+    http.post.mockResolvedValue({ data: { status: 'CANCELED' } });
+
+    expect(await cancelarJob('abc')).toEqual({ status: 'CANCELED' });
+    expect(http.post).toHaveBeenCalledWith('/jobs/abc/cancel');
   });
 
   test('urlDownload passa pelo proxy do front', () => {

@@ -18,7 +18,7 @@ function jobConcluido(expiraEmMs) {
 }
 
 function renderizar(polling, props = {}) {
-    useJobPolling.mockReturnValue({consultarDeNovo: jest.fn(), ...polling});
+    useJobPolling.mockReturnValue({consultarDeNovo: jest.fn(), cancelar: jest.fn(), ...polling});
     render(
         <Andamento
             nomeArquivo="foto.png"
@@ -116,4 +116,50 @@ test('job na fila não mostra barra de conversão', () => {
 
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
     expect(screen.getByText('Na fila, aguardando um worker livre…')).toBeInTheDocument();
+});
+
+test('job em andamento pode ser cancelado', async () => {
+    const cancelar = jest.fn().mockResolvedValue();
+    renderizar({job: {status: 'PROCESSING', progress: 42}, erro: null, cancelar});
+
+    await act(async () => {
+        fireEvent.click(screen.getByRole('button', {name: 'Cancelar conversão'}));
+    });
+
+    expect(cancelar).toHaveBeenCalled();
+});
+
+test('envio ainda sem job não oferece cancelar', () => {
+    renderizar({job: null, erro: null}, {jobId: null, progresso: 30});
+
+    expect(screen.queryByRole('button', {name: 'Cancelar conversão'})).not.toBeInTheDocument();
+});
+
+test('falha ao cancelar avisa e mantém a conversão', async () => {
+    const cancelar = jest.fn().mockRejectedValue({response: {status: 502}});
+    renderizar({job: {status: 'PROCESSING', progress: null}, erro: null, cancelar});
+
+    await act(async () => {
+        fireEvent.click(screen.getByRole('button', {name: 'Cancelar conversão'}));
+    });
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/Não foi possível cancelar/);
+    expect(screen.getByRole('button', {name: 'Cancelar conversão'})).toBeEnabled();
+    expect(screen.getByText('Convertendo…')).toBeInTheDocument();
+});
+
+test('job cancelado mostra o desfecho e permite ajustar', () => {
+    renderizar({job: {status: 'CANCELED', started_at: AGORA.toISOString()}, erro: null});
+
+    expect(screen.getByText('Conversão cancelada. Nenhum resultado foi gerado.')).toBeInTheDocument();
+    expect(screen.getByText('Processando')).toHaveClass('etapa--cancelada');
+    expect(screen.queryByRole('button', {name: 'Cancelar conversão'})).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', {name: 'Ajustar e tentar de novo'})).toBeInTheDocument();
+});
+
+test('job cancelado ainda na fila marca a etapa da fila', () => {
+    renderizar({job: {status: 'CANCELED', started_at: null}, erro: null});
+
+    expect(screen.getByText('Na fila')).toHaveClass('etapa--cancelada');
 });
