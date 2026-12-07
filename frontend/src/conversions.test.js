@@ -1,4 +1,4 @@
-import { EXTENSOES_SUPORTADAS, camposValidos, extensaoDe, opcoesPara } from './conversions';
+import { EXTENSOES_SUPORTADAS, camposValidos, extensaoDe, opcoesJuntarPdfs, opcoesPara } from './conversions';
 
 const OPERATIONS_DA_API = [
   'image.thumbnail',
@@ -91,3 +91,11 @@ describe("marca d'agua", () => {
     expect(marca.parametros({ text: '  RASCUNHO ' }).text).toBe('RASCUNHO');
   });
 });
+
+  test('juntar vários PDFs usa o pdf.merge e cita a quantidade', () => {
+      const [juntar] = opcoesJuntarPdfs(3);
+
+      expect(juntar.operation).toBe('pdf.merge');
+      expect(juntar.descricao).toMatch(/3 PDFs/);
+      expect(juntar.parametros({})).toEqual({});
+    });

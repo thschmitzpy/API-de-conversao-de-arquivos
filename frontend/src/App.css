@@ -208,6 +208,77 @@ body {
   text-transform: uppercase;
 }
 
+.seletor__botoes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lista-pdfs {
+  margin: 0;
+  padding: 0 20px 16px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lista-pdfs__item {
+  padding: 8px 12px;
+  border: 1px solid var(--borda);
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lista-pdfs__posicao {
+  flex-shrink: 0;
+  width: 1.5rem;
+  color: var(--texto-suave);
+  font-weight: 700;
+  text-align: center;
+}
+
+.lista-pdfs__nome {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.lista-pdfs__nome strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lista-pdfs__nome small {
+  color: var(--texto-suave);
+}
+
+.botao-icone {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--borda);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--texto);
+  font: inherit;
+  cursor: pointer;
+}
+
+.botao-icone:hover:not(:disabled) {
+  border-color: var(--primaria);
+  color: var(--primaria);
+}
+
+.botao-icone:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
 /* Cards de conversao */
 
 .opcoes {

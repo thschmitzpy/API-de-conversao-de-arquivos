@@ -28,8 +28,12 @@ import { fireEvent, render, screen } from '@testing-library/react';
   }
 
   function escolherArquivo(container, novo) {
-    fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [novo] } });
-  }
+      escolherArquivos(container, [novo]);
+    }
+
+    function escolherArquivos(container, novos) {
+      fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: novos } });
+    }
 
   beforeEach(() => {
     sessionStorage.clear();
@@ -113,3 +117,68 @@ import { fireEvent, render, screen } from '@testing-library/react';
     expect(screen.getByRole('alert')).toHaveTextContent(/o limite é/);
     expect(screen.queryByRole('button', { name: 'Converter' })).not.toBeInTheDocument();
   });
+
+  test('junta vários PDFs num ZIP na ordem da lista', async () => {
+      criarJob.mockResolvedValue({ id: 'abc' });
+      consultarJob.mockResolvedValue(JOB_PRONTO);
+      const { container } = render(<App />);
+
+      escolherArquivos(container, [arquivo('a.pdf'), arquivo('b.pdf'), arquivo('c.pdf')]);
+      expect(screen.getByRole('button', { name: /Juntar em um PDF/ })).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(screen.getByRole('button', { name: 'Mover c.pdf para cima' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Converter' }));
+
+      expect(await screen.findByRole('heading', { name: '3 PDFs' })).toBeInTheDocument();
+      await screen.findByRole('link', { name: 'Baixar resultado' });
+      const [enviado, operation, parametros] = criarJob.mock.calls[0];
+      expect(enviado.name).toBe('pdfs-juntados.zip');
+      expect(operation).toBe('pdf.merge');
+      expect(parametros).toEqual({ order: ['a.pdf', 'c.pdf', 'b.pdf'] });
+    });
+
+    test('vários arquivos que não são todos PDF não viram lista', () => {
+      const { container } = render(<App />);
+
+      escolherArquivos(container, [arquivo('foto.png'), arquivo('a.pdf')]);
+
+      expect(screen.getByRole('alert')).toHaveTextContent(/escolha só PDFs/);
+      expect(screen.queryByRole('button', { name: 'Converter' })).not.toBeInTheDocument();
+    });
+
+    test('remover até sobrar um PDF volta às opções de um PDF só', () => {
+      const { container } = render(<App />);
+
+      escolherArquivos(container, [arquivo('a.pdf'), arquivo('b.pdf')]);
+      fireEvent.click(screen.getByRole('button', { name: 'Remover b.pdf' }));
+
+      expect(screen.getByText('a.pdf')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Copia o texto do PDF/ })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Juntar em um PDF/ })).not.toBeInTheDocument();
+    });
+
+    test('adicionar PDFs a um PDF abre a lista e recusa outros formatos', () => {
+      const { container } = render(<App />);
+
+      escolherArquivo(container, arquivo('a.pdf'));
+      fireEvent.click(screen.getByRole('button', { name: 'Adicionar PDFs' }));
+      escolherArquivos(container, [arquivo('b.pdf')]);
+
+      expect(screen.getByText('2 PDFs para juntar')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Adicionar PDFs' }));
+      escolherArquivos(container, [arquivo('foto.png')]);
+
+      expect(screen.getByRole('alert')).toHaveTextContent(/Só PDFs/);
+      expect(screen.getByText('2 PDFs para juntar')).toBeInTheDocument();
+    });
+
+    test('o limite de envio vale para a soma dos PDFs', async () => {
+      carregarLimiteUpload.mockResolvedValue(1024);
+      const { container } = render(<App />);
+      expect(await screen.findByText(/Até 1/)).toBeInTheDocument();
+
+      escolherArquivos(container, [arquivo('a.pdf', 600), arquivo('b.pdf', 600)]);
+
+      expect(screen.getByRole('alert')).toHaveTextContent(/Os 2 PDFs somam/);
+      expect(screen.queryByRole('button', { name: 'Converter' })).not.toBeInTheDocument();
+    });

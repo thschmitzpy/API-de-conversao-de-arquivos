@@ -228,6 +228,19 @@ export function opcoesPara(nomeArquivo) {
   return gerar ? gerar(ext) : [];
 }
 
+export function opcoesJuntarPdfs(quantidade) {
+  return [
+    {
+      id: 'pdfs-juntar',
+      titulo: 'Juntar em um PDF',
+      descricao: `Une os ${quantidade} PDFs na ordem da lista.`,
+      operation: 'pdf.merge',
+      saida: 'pdf',
+      parametros: () => ({}),
+    },
+  ];
+}
+
 export function camposValidos(opcao, valores) {
   return (opcao.campos ?? []).every(
     (campo) => !campo.obrigatorio || (valores[campo.nome] ?? '').trim() !== ''
