@@ -132,23 +132,25 @@ O mesmo stack roda num cluster Kubernetes local, descrito com Kustomize em `k8s/
 
 Pré-requisitos: Docker Desktop com Kubernetes habilitado (Settings → Kubernetes → kind) e `kubectl` apontando para o contexto dele.
 
-```powershell
-Copy-Item k8s/secrets.env.example k8s/secrets.env     # segredos locais, fora do git
-./k8s/load-images.ps1                                 # builda api/worker/frontend e importa no nó do kind
+```bash
+cp k8s/secrets.env.example k8s/secrets.env           # segredos locais, fora do git
+./k8s/load-images.sh                                  # builda api/worker/frontend e importa no nó do kind
 kubectl apply -k k8s
 kubectl -n conversor get pods -w
 ```
 
-O nó do kind tem um containerd próprio e não enxerga as imagens do Docker local. Por isso os manifests usam `imagePullPolicy: Never` e o `load-images.ps1` builda, exporta (`docker save`) e importa as imagens direto no nó. Depois de alterar código:
+> No Windows, use `Copy-Item` no lugar de `cp` e `./k8s/load-images.ps1` no lugar do `.sh`. Os dois scripts fazem a mesma coisa.
 
-```powershell
-./k8s/load-images.ps1
+O nó do kind tem um containerd próprio e não enxerga as imagens do Docker local. Por isso os manifests usam `imagePullPolicy: Never` e o `load-images.sh` builda, exporta (`docker save`) e importa as imagens direto no nó. Depois de alterar código:
+
+```bash
+./k8s/load-images.sh
 kubectl -n conversor rollout restart deploy/api deploy/worker deploy/beat deploy/frontend
 ```
 
 O cluster publica em portas próprias, com um `1` na frente das do compose: Frontend (http://localhost:18081), MinIO (19000/19001), Grafana (http://localhost:13000) e Prometheus (http://localhost:19090). Assim os dois ambientes ficam de pé juntos, sem disputa de porta. A API e o Postgres ficam só dentro do cluster, então o acesso direto é por port-forward:
 
-```powershell
+```bash
 kubectl -n conversor port-forward svc/api 8000:8000
 kubectl -n conversor port-forward svc/postgres 5434:5432
 ```
@@ -169,7 +171,7 @@ A config não sensível vem de um `configMapGenerator` e os segredos de um `secr
 
 Para remover tudo, inclusive volumes:
 
-```powershell
+```bash
 kubectl delete -k k8s
 ```
 
@@ -494,7 +496,8 @@ e2e/                  Testes de ponta a ponta (Playwright) contra a stack do com
 frontend/             React (CRA) + nginx com proxy para a API
 k8s/                  Manifests Kustomize (frontend, api, worker, beat, postgres, redis, minio, prometheus, grafana)
 ├── monitoring/       Configs do Prometheus/Grafana e regras de alerta para o cluster
-└── load-images.ps1   Build + import das imagens no nó do kind
+├── load-images.sh    Build + import das imagens no nó do kind (Linux/macOS)
+└── load-images.ps1   Mesmo script para Windows
 migrations/           Alembic
 monitoring/           Prometheus, regras de alerta (+ testes), Alertmanager e Grafana para o compose
 tests/
