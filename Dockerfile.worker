@@ -1,34 +1,51 @@
+FROM python:3.13-slim AS deps
+
+ENV PIP_NO_CACHE_DIR=1 \
+    POETRY_VERSION=1.8.4 \
+    POETRY_VIRTUALENVS_CREATE=false
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN pip install "poetry==${POETRY_VERSION}" \
+    && python -m venv /opt/venv
+
+ENV VIRTUAL_ENV=/opt/venv \
+    PATH=/opt/venv/bin:$PATH
+
+# Lock obrigatorio: sem ele o build resolveria os "^" na hora e cada imagem
+# poderia sair com versoes diferentes.
+COPY pyproject.toml poetry.lock ./
+
+RUN poetry install --no-interaction --no-ansi --no-root \
+    && pip uninstall -y pip
+
+
 FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    POETRY_VERSION=1.8.4 \
-    POETRY_VIRTUALENVS_CREATE=false \
-    PIP_NO_CACHE_DIR=1 \
-    PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus-multiproc
+    PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus-multiproc \
+    VIRTUAL_ENV=/opt/venv \
+    PATH=/opt/venv/bin:$PATH
+
+RUN apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
+        ffmpeg \
+        tesseract-ocr \
+        tesseract-ocr-eng \
+        tesseract-ocr-por \
+        libreoffice-writer-nogui \
+        libreoffice-calc-nogui \
+        libreoffice-impress-nogui \
+        fonts-liberation \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip uninstall -y pip
 
 WORKDIR /code
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-            build-essential \
-            ffmpeg \
-            tesseract-ocr \
-            tesseract-ocr-eng \
-            tesseract-ocr-por \
-            libreoffice-writer-nogui \
-            libreoffice-calc-nogui \
-            libreoffice-impress-nogui \
-            fonts-liberation \
-        && rm -rf /var/lib/apt/lists/*
-
-RUN pip install "poetry==${POETRY_VERSION}"
-
-# Lock obrigatorio: sem ele o build resolveria os "^" na hora e cada imagem
-# poderia sair com versoes diferentes.
-COPY pyproject.toml poetry.lock /code/
-
-RUN poetry install --no-interaction --no-ansi --no-root
-
+COPY --from=deps /opt/venv /opt/venv
 COPY ./app /code/app
 
 # Codigo continua do root (so leitura para o processo); /code fica do app

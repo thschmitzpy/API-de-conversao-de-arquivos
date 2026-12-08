@@ -10,6 +10,9 @@ RUN CI=true npm run build
 
 
 FROM nginxinc/nginx-unprivileged:stable-alpine
+USER root
+RUN apk upgrade --no-cache
+USER 101
 # Sem proxy confiável por padrão; o deploy atrás de Caddy/balanceador sobrescreve.
 ENV TRUSTED_PROXY_CIDR=127.0.0.1/32 \
     MAX_UPLOAD_MB=100
