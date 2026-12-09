@@ -1,0 +1,19 @@
+vulnerabilities:
+  - id: CVE-2026-113425
+    statement: nginx so escuta HTTP/1.1 na 8080; proxy de e-mail nao e usado. Corrigido no 1.30.7, ainda nao publicado na nginx-unprivileged.
+    expired_at: 2027-01-08
+  - id: CVE-2026-118899
+    statement: nginx sem TLS (a terminacao e no Caddy). Corrigido no 1.30.7, ainda nao publicado na nginx-unprivileged.
+    expired_at: 2027-01-08
+  - id: CVE-2026-121810
+    statement: HTTP/3 nao habilitado. Corrigido no 1.30.7, ainda nao publicado na nginx-unprivileged.
+    expired_at: 2027-01-08
+  - id: CVE-2026-123007
+    statement: HTTP/2 nao habilitado. Corrigido no 1.30.7, ainda nao publicado na nginx-unprivileged.
+    expired_at: 2027-01-08
+  - id: CVE-2026-123633
+    statement: HTTP/2 nao habilitado. Corrigido no 1.30.7, ainda nao publicado na nginx-unprivileged.
+    expired_at: 2027-01-08
+  - id: CVE-2026-123634
+    statement: Diretiva resolver nao configurada. Corrigido no 1.30.7, ainda nao publicado na nginx-unprivileged.
+    expired_at: 2027-01-08
